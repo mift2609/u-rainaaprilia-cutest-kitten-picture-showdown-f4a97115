@@ -6,9 +6,14 @@ it as a well-formed JPEG of the expected size and dimensions (stdlib only),
 and copies it to /output/entry.png — the file the make.fun checker reads.
 
 Usage:
-    python3 main.py
+    python3 main.py [--output PATH]
+
+Options:
+    --output PATH   Destination path for the entry file
+                    (default: /output/entry.png)
 """
 
+import argparse
 import os
 import shutil
 import struct
@@ -52,7 +57,35 @@ def parse_jpeg_dimensions(data: bytes) -> tuple[int, int]:
     raise ValueError("no SOF marker found: not a decodable JPEG")
 
 
+def validate_output(path: str) -> tuple[int, int, int]:
+    """Re-read a written file and validate it as a JPEG.
+
+    Returns (size_bytes, width, height). Raises ValueError with a clear
+    message when the written output is not a valid entry image.
+    """
+    if not os.path.isfile(path):
+        raise ValueError(f"output missing after write: {path}")
+    with open(path, "rb") as f:
+        data = f.read()
+    size = len(data)
+    if size > MAX_BYTES:
+        raise ValueError(f"written output too large: {size} bytes "
+                         f"(limit {MAX_BYTES})")
+    width, height = parse_jpeg_dimensions(data)
+    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
+        raise ValueError(f"written output dimensions {width}x{height} "
+                         f"(expected {EXPECTED_WIDTH}x{EXPECTED_HEIGHT})")
+    return size, width, height
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Validate assets/kitten.jpg and copy it to the entry path.")
+    parser.add_argument("--output", default=OUTPUT,
+                        help="destination path (default: %(default)s)")
+    args = parser.parse_args()
+    output = args.output
+
     if not os.path.isfile(ASSET):
         print(f"ERROR: asset not found: {ASSET}", file=sys.stderr)
         return 1
@@ -75,12 +108,22 @@ def main() -> int:
               file=sys.stderr)
         return 1
 
-    os.makedirs(os.path.dirname(OUTPUT), exist_ok=True)
-    shutil.copyfile(ASSET, OUTPUT)
-    out_size = os.path.getsize(OUTPUT)
-    print(f"OK: {ASSET} -> {OUTPUT}")
+    out_dir = os.path.dirname(os.path.abspath(output))
+    os.makedirs(out_dir, exist_ok=True)
+    shutil.copyfile(ASSET, output)
+
+    # Post-write verification: re-read what was actually written and
+    # validate it again, so a truncated/failed copy cannot pass silently.
+    try:
+        out_size, out_width, out_height = validate_output(output)
+    except ValueError as exc:
+        print(f"ERROR: written output failed verification: {exc}",
+              file=sys.stderr)
+        return 1
+    print(f"OK: {ASSET} -> {output}")
     print(f"size: {out_size} bytes (limit {MAX_BYTES})")
-    print(f"dimensions: {width}x{height}")
+    print(f"dimensions: {out_width}x{out_height} "
+          f"(verified after write)")
     return 0
 
 
